@@ -1,6 +1,26 @@
 import AppKit
 import Carbon.HIToolbox
 
+// An empty pasteboard must not block typing. Selection or unknown edit states must.
+precondition(WeChatTarget.canEdit(cut: false, copy: false, history: [true, true]))
+for (x, c, z): (Bool?, Bool?, [Bool?]) in [
+  (true, false, [true, true]), (false, true, [true, true]), (nil, false, [true, true]),
+  (false, false, [true, nil]), (false, false, []), (false, false, [false, false]),
+] {
+  precondition(!WeChatTarget.canEdit(cut: x, copy: c, history: z))
+}
+typealias Activity = WeChatTarget.Activity
+let base = Activity(keys: 1, left: 0, right: 0, other: 0, scroll: 0)
+precondition(base.interruption(since: base) == nil)
+precondition(
+  Activity(keys: 2, left: 0, right: 0, other: 0, scroll: 0).interruption(since: base) == .keyboard)
+precondition(
+  Activity(keys: 1, left: 1, right: 0, other: 0, scroll: 0).interruption(since: base) == .mouse)
+precondition(
+  Activity(keys: 1, left: 0, right: 1, other: 0, scroll: 0).interruption(since: base) == .mouse)
+precondition(
+  Activity(keys: 1, left: 0, right: 0, other: 0, scroll: 1).interruption(since: base) == .scroll)
+
 // This test sends only to its own window. It must never target a real chat.
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
@@ -21,7 +41,7 @@ field.target = receiver
 field.action = #selector(Receiver.submit)
 window.center()
 window.makeKeyAndOrderFront(nil)
-app.activate()
+app.activate(ignoringOtherApps: true)
 window.makeFirstResponder(field)
 func finish(_ ok: Bool) -> Never {
   window.orderOut(nil)

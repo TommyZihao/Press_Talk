@@ -289,7 +289,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func track(_ id: Int) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
       guard let self, self.session == id, self.phase == .listening else { return }
-      guard self.current?.unchanged() == true else {
+      if let chat = self.current as? WeChatTarget {
+        if let reason = chat.interruption() {
+          self.abort(reason.rawValue)
+          return
+        }
+      } else if self.current?.unchanged() != true {
         self.abort("光标已移动，未发送")
         return
       }
@@ -325,7 +330,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Each destination revalidates its available evidence just before writing.
         guard target.insert(text) else {
-          abort("输入框已变或无法填入，未发送")
+          abort(
+            (target as? WeChatTarget)?.interruption(checkEditor: true)?.rawValue ?? "输入框已变或无法填入，未发送"
+          )
           return
         }
         if !shouldReturn(target) {
@@ -342,7 +349,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
           }
           Keys.key(kVK_Return, pid: target.pid)
           complete(target is WeChatTarget ? "微信 · 已按回车，无法确认送达" : "已按回车")
-        case .moved: abort("焦点已变，未发送")
+        case .moved:
+          abort((target as? WeChatTarget)?.interruption(checkEditor: true)?.rawValue ?? "焦点已变，未发送")
         case .modifiers: abort("仍按着修饰键，未按回车")
         case .unconfirmed: abort("无法确认输入结果，未按回车")
         case .cancelled: return

@@ -31,10 +31,22 @@ struct WeChatTarget: DictationTarget {
   private let activity: Activity
   private let edit: EditCommands
 
-  // Compare counts, never observe the actual keys, mouse positions or message contents.
+  enum Interruption: String {
+    case keyboard = "检测到其他按键，未发送"
+    case mouse = "检测到鼠标点击，未发送"
+    case scroll = "检测到滚动，未发送"
+    case modifier = "检测到修饰键，未发送"
+    case secure = "安全输入已启用，未发送"
+    case window = "微信窗口已变化，未发送"
+    case focus = "微信输入焦点已变化，未发送"
+    case editor = "微信编辑状态已变化，未发送"
+    case unavailable = "无法确认微信窗口状态，未发送"
+  }
+
+  // Count physical presses. Do not treat a system-generated event or a change
+  // in modifier flags alone as typing. No key codes or text are collected.
   struct Activity: Equatable {
     let keys: UInt32
-    let flags: UInt32
     let left: UInt32
     let right: UInt32
     let other: UInt32
@@ -42,18 +54,31 @@ struct WeChatTarget: DictationTarget {
 
     static func snapshot() -> Self {
       func count(_ type: CGEventType) -> UInt32 {
-        CGEventSource.counterForEventType(.combinedSessionState, eventType: type)
+        CGEventSource.counterForEventType(.hidSystemState, eventType: type)
       }
       return Self(
-        keys: count(.keyDown), flags: count(.flagsChanged), left: count(.leftMouseDown),
-        right: count(.rightMouseDown), other: count(.otherMouseDown), scroll: count(.scrollWheel))
+        keys: count(.keyDown), left: count(.leftMouseDown), right: count(.rightMouseDown),
+        other: count(.otherMouseDown), scroll: count(.scrollWheel))
     }
+
+    func interruption(since old: Activity) -> Interruption? {
+      if left != old.left || right != old.right || other != old.other { return .mouse }
+      if keys != old.keys { return .keyboard }
+      if scroll != old.scroll { return .scroll }
+      return nil
+    }
+  }
+
+  // In the opaque main window both history commands are available while editing,
+  // even with an empty draft. Paste availability depends on clipboard formats.
+  static func canEdit(cut: Bool?, copy: Bool?, history: [Bool?]) -> Bool {
+    cut == false && copy == false && history.count == 2 && history.allSatisfy { $0 == true }
   }
 
   private struct EditCommands {
     let cut: AXUIElement
     let copy: AXUIElement
-    let paste: AXUIElement
+    let history: [AXUIElement]
 
     static func find(in app: AXUIElement) -> Self? {
       guard let menu = ui(app, kAXMenuBarAttribute),
@@ -64,18 +89,18 @@ struct WeChatTarget: DictationTarget {
         let list = (ax(edit, kAXChildrenAttribute) as? [AXUIElement])?.first,
         let items = ax(list, kAXChildrenAttribute) as? [AXUIElement]
       else { return nil }
-      func command(_ key: String) -> AXUIElement? {
-        items.first { (ax($0, kAXMenuItemCmdCharAttribute) as? String)?.uppercased() == key }
+      func commands(_ key: String) -> [AXUIElement] {
+        items.filter { (ax($0, kAXMenuItemCmdCharAttribute) as? String)?.uppercased() == key }
       }
-      guard let x = command("X"), let c = command("C"), let v = command("V") else { return nil }
-      return Self(cut: x, copy: c, paste: v)
+      guard let x = commands("X").first, let c = commands("C").first else { return nil }
+      return Self(cut: x, copy: c, history: commands("Z"))
     }
 
     var available: Bool {
-      // Check the menu only. Never invoke an edit command or inspect the clipboard.
-      (ax(paste, kAXEnabledAttribute) as? Bool) == true
-        && (ax(cut, kAXEnabledAttribute) as? Bool) == false
-        && (ax(copy, kAXEnabledAttribute) as? Bool) == false
+      WeChatTarget.canEdit(
+        cut: ax(cut, kAXEnabledAttribute) as? Bool,
+        copy: ax(copy, kAXEnabledAttribute) as? Bool,
+        history: history.map { ax($0, kAXEnabledAttribute) as? Bool })
     }
   }
 
@@ -105,30 +130,39 @@ struct WeChatTarget: DictationTarget {
     return roles == ["AXCloseButton", "AXFullScreenButton", "AXMinimizeButton"]
   }
 
-  private func idle() -> Bool {
-    guard !IsSecureEventInputEnabled(),
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      CGEventSource.flagsState(.combinedSessionState).intersection([
-        .maskCommand, .maskAlternate, .maskControl, .maskShift,
-      ]).isEmpty, NSEvent.pressedMouseButtons == 0
-    else { return false }
-    return Activity.snapshot() == activity
+  private func inputInterruption() -> Interruption? {
+    if IsSecureEventInputEnabled() { return .secure }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return .window }
+    if NSEvent.pressedMouseButtons != 0 { return .mouse }
+    if !CGEventSource.flagsState(.combinedSessionState).intersection([
+      .maskCommand, .maskAlternate, .maskControl, .maskShift,
+    ]).isEmpty {
+      return .modifier
+    }
+    return Activity.snapshot().interruption(since: activity)
   }
 
-  func focused() -> Bool {
-    guard idle(), let w = ui(app, kAXFocusedWindowAttribute), CFEqual(w, window),
-      let main = ui(app, kAXMainWindowAttribute), CFEqual(main, window),
+  func interruption(checkEditor: Bool = false) -> Interruption? {
+    if let reason = inputInterruption() { return reason }
+    guard let w = ui(app, kAXFocusedWindowAttribute), let main = ui(app, kAXMainWindowAttribute)
+    else { return .unavailable }
+    guard CFEqual(w, window), CFEqual(main, window),
       (ax(app, kAXFrontmostAttribute) as? Bool) == true
-    else { return false }
+    else { return .window }
     var value: CFTypeRef?
-    // Errors, timeouts and actual focused elements (especially secure fields) fail closed.
-    return AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &value)
-      == .noValue && idle()
+    let status = AXUIElementCopyAttributeValue(
+      app, kAXFocusedUIElementAttribute as CFString, &value)
+    guard status == .noValue else { return status == .success ? .focus : .unavailable }
+    if checkEditor {
+      guard Self.isMainWindow(window) else { return .window }
+      // Qt may recreate its menus. Retry with fresh references only if needed.
+      if !edit.available && EditCommands.find(in: app)?.available != true { return .editor }
+    }
+    return inputInterruption()
   }
 
-  func unchanged() -> Bool {
-    focused() && Self.isMainWindow(window) && edit.available && idle()
-  }
+  func focused() -> Bool { interruption() == nil }
+  func unchanged() -> Bool { interruption(checkEditor: true) == nil }
 
   func insert(_ text: String) -> Bool {
     guard unchanged() else { return false }
