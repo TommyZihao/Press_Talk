@@ -28,6 +28,8 @@ func finish(_ ok: Bool) -> Never {
   }
   exit(ok ? 0 : 1)
 }
+var newPresses = 0
+keys.newPress = { newPresses += 1 }
 var pressed = 0
 var released = 0
 var cancelled = 0
@@ -69,7 +71,8 @@ later(0.55) {
   for (t, k, b) in [
     (0.0, slash, true), (0.05, slash, false), (0.12, dot, true), (0.21, dot, false),
     (0.33, dot, true), (0.39, slash, true), (0.42, dot, false), (0.45, slash, false),
-    (0.64, slash, true), (0.69, dot, true), (1.19, escape, true), (1.20, escape, false),
+    (0.64, slash, true), (0.69, dot, true), (0.83, dot, true), (0.94, slash, true),
+    (1.19, escape, true), (1.20, escape, false),
     (1.24, dot, false), (1.25, slash, false),
     (1.42, dot, true), (1.45, slash, true), (1.92, slash, false), (2.0, dot, false),
   ] {
@@ -79,7 +82,9 @@ later(0.55) {
     print(
       "press", pressed, "release", released, "punctuation", field.stringValue.count, "cancel",
       cancelled)
-    finish(pressed == 3 && released == 3 && field.stringValue.count == 4 && cancelled == 1)
+    finish(
+      newPresses == 8 && pressed == 3 && released == 3 && field.stringValue.count == 4
+        && cancelled == 1)
   }
 }
 later(5) { finish(false) }

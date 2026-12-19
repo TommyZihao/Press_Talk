@@ -9,17 +9,34 @@ for (x, c, z): (Bool?, Bool?, [Bool?]) in [
 ] {
   precondition(!WeChatTarget.canEdit(cut: x, copy: c, history: z))
 }
+// A long hold produces repeated events. Neither trigger is a new editing key.
+func conflict(
+  _ code: Int, flags: NSEvent.ModifierFlags = [], tag: Int64 = 0,
+  own: Int64 = 0, local: Bool = false
+) -> Bool {
+  WeChatKeyGuard.conflicts(
+    code: UInt16(code), modifiers: flags, tag: tag,
+    ownTag: own, ownProcess: local)
+}
+for _ in 0..<150 {
+  precondition(!conflict(kVK_ANSI_Period))
+  precondition(!conflict(kVK_ANSI_Slash))
+}
+precondition(conflict(kVK_ANSI_Period, flags: .command))
+precondition(conflict(kVK_ANSI_Slash, flags: .shift))
+precondition(conflict(kVK_LeftArrow))
+precondition(conflict(kVK_Tab))
+precondition(conflict(kVK_ANSI_A))
+precondition(conflict(kVK_ANSI_A, tag: 42, own: 42))
+precondition(conflict(kVK_ANSI_A, tag: 43, own: 42, local: true))
+precondition(!conflict(kVK_ANSI_A, tag: 42, own: 42, local: true))
+
 typealias Activity = WeChatTarget.Activity
-let base = Activity(keys: 1, left: 0, right: 0, other: 0, scroll: 0)
+let base = Activity(left: 0, right: 0, other: 0, scroll: 0)
 precondition(base.interruption(since: base) == nil)
-precondition(
-  Activity(keys: 2, left: 0, right: 0, other: 0, scroll: 0).interruption(since: base) == .keyboard)
-precondition(
-  Activity(keys: 1, left: 1, right: 0, other: 0, scroll: 0).interruption(since: base) == .mouse)
-precondition(
-  Activity(keys: 1, left: 0, right: 1, other: 0, scroll: 0).interruption(since: base) == .mouse)
-precondition(
-  Activity(keys: 1, left: 0, right: 0, other: 0, scroll: 1).interruption(since: base) == .scroll)
+precondition(Activity(left: 1, right: 0, other: 0, scroll: 0).interruption(since: base) == .mouse)
+precondition(Activity(left: 0, right: 1, other: 0, scroll: 0).interruption(since: base) == .mouse)
+precondition(Activity(left: 0, right: 0, other: 0, scroll: 1).interruption(since: base) == .scroll)
 
 // This test sends only to its own window. It must never target a real chat.
 let app = NSApplication.shared

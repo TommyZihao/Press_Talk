@@ -7,6 +7,7 @@ final class Keys {
   static let holdDelay = 0.080
   var down: (() -> Void)?
   var up: (() -> Void)?
+  var newPress: (() -> Void)?
   var escape: (() -> Void)?
   private var refs: [UInt32: EventHotKeyRef] = [:]
   private var handler: EventHandlerRef?
@@ -101,6 +102,7 @@ final class Keys {
     guard id == 1 || id == 2 else { return }
     if pressed {
       if held.contains(id) { return }
+      newPress?()
       if held.isEmpty {
         reset()
         dest = front()

@@ -203,7 +203,7 @@ extension Target {
 }
 
 // Direct each chunk to the captured process. Never put dictated text on the pasteboard.
-func typeUnicode(_ text: String, pid: pid_t, stillFocused: () -> Bool) -> Bool {
+func typeUnicode(_ text: String, pid: pid_t, tag: Int64 = 0, stillFocused: () -> Bool) -> Bool {
   guard !text.isEmpty, pid > 0 else { return false }
   var chunk = [UniChar]()
   func sendChunk() -> Bool {
@@ -213,6 +213,7 @@ func typeUnicode(_ text: String, pid: pid_t, stillFocused: () -> Bool) -> Bool {
         return false
       }
       ev.flags = []
+      if tag != 0 { ev.setIntegerValueField(.eventSourceUserData, value: tag) }
       ev.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
       ev.postToPid(pid)
     }

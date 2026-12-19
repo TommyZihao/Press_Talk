@@ -104,6 +104,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     author.toolTip = "在默认浏览器中打开同济子豪兄的哔哩哔哩主页"
     item.menu = menu
     keys.down = { [weak self] in self?.press() }
+    keys.newPress = { [weak self] in
+      guard let self, self.phase == .finishing, self.current is WeChatTarget else { return }
+      self.abort(WeChatTarget.Interruption.keyboard.rawValue)
+    }
     keys.up = { [weak self] in self?.release() }
     keys.escape = { [weak self] in self?.abort("已取消，未发送") }
     NSWorkspace.shared.notificationCenter.addObserver(
@@ -247,6 +251,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
   }
   func applicationWillTerminate(_ n: Notification) {
+    (current as? WeChatTarget)?.stopCheckingKeys()
     keys.enabled = false
     keys.armCancel(false)
     engine.cancel()
@@ -265,6 +270,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
       guard let self, self.session == id, self.phase == .waiting else { return }
       guard let dest = self.current, dest.unchanged() else {
+        (self.current as? WeChatTarget)?.stopCheckingKeys()
         self.phase = .blocked
         let inWeChat = app.bundleIdentifier == WeChatTarget.bundle
         self.hud.show(inWeChat ? "请点入微信主窗口的聊天输入框" : "请先点入可编辑的普通文本框", duration: 2)
@@ -363,6 +369,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func clear() {
     session += 1
     phase = .idle
+    (current as? WeChatTarget)?.stopCheckingKeys()
     current = nil
     keys.armCancel(false)
     refresh()

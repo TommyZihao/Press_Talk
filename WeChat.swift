@@ -20,6 +20,54 @@ func captureInput(pid: pid_t) -> (any DictationTarget)? {
   return WeChatTarget.capture(pid: pid)
 }
 
+/// Only installed for one opaque WeChat dictation. Main-thread callbacks latch
+/// a single bit. Never read characters, keep an event, or log a key code.
+final class WeChatKeyGuard {
+  private var monitor: Any?
+  private(set) var interrupted = false
+  private(set) var injectionTag: Int64 = 0
+
+  static func conflicts(
+    code: UInt16, modifiers: NSEvent.ModifierFlags, tag: Int64,
+    ownTag: Int64, ownProcess: Bool
+  ) -> Bool {
+    if ownProcess && ownTag != 0 && tag == ownTag { return false }
+    if !modifiers.intersection([.command, .option, .control, .shift]).isEmpty { return true }
+    // Carbon reserves both keys. Their hardware repeats may also reach AppKit.
+    return code != kVK_ANSI_Period && code != kVK_ANSI_Slash
+  }
+
+  init?(pid: pid_t) {
+    guard AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return nil }
+    monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      guard let self, self.monitor != nil, !self.interrupted else { return }
+      guard !IsSecureEventInputEnabled(),
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+      else {
+        self.interrupted = true
+        return
+      }
+      let native = event.cgEvent
+      self.interrupted = Self.conflicts(
+        code: event.keyCode, modifiers: event.modifierFlags,
+        tag: native?.getIntegerValueField(.eventSourceUserData) ?? 0, ownTag: self.injectionTag,
+        ownProcess: native?.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid()))
+    }
+    if monitor == nil { return nil }
+  }
+
+  func beginInsertion() -> Int64 {
+    injectionTag = Int64.random(in: 1...Int64.max)
+    return injectionTag
+  }
+  func stop() {
+    guard let token = monitor else { return }
+    monitor = nil
+    NSEvent.removeMonitor(token)
+  }
+  deinit { stop() }
+}
+
 /// Some WeChat builds expose only the three standard window buttons. No caret,
 /// draft, or conversation is available. This path verifies the window only.
 struct WeChatTarget: DictationTarget {
@@ -30,6 +78,9 @@ struct WeChatTarget: DictationTarget {
   private let window: AXUIElement
   private let activity: Activity
   private let edit: EditCommands
+  private let keyGuard: WeChatKeyGuard
+
+  func stopCheckingKeys() { keyGuard.stop() }
 
   enum Interruption: String {
     case keyboard = "检测到其他按键，未发送"
@@ -43,10 +94,8 @@ struct WeChatTarget: DictationTarget {
     case unavailable = "无法确认微信窗口状态，未发送"
   }
 
-  // Count physical presses. Do not treat a system-generated event or a change
-  // in modifier flags alone as typing. No key codes or text are collected.
+  // Mouse counters do not include the keyboard auto-repeat events.
   struct Activity: Equatable {
-    let keys: UInt32
     let left: UInt32
     let right: UInt32
     let other: UInt32
@@ -57,13 +106,12 @@ struct WeChatTarget: DictationTarget {
         CGEventSource.counterForEventType(.hidSystemState, eventType: type)
       }
       return Self(
-        keys: count(.keyDown), left: count(.leftMouseDown), right: count(.rightMouseDown),
+        left: count(.leftMouseDown), right: count(.rightMouseDown),
         other: count(.otherMouseDown), scroll: count(.scrollWheel))
     }
 
     func interruption(since old: Activity) -> Interruption? {
       if left != old.left || right != old.right || other != old.other { return .mouse }
-      if keys != old.keys { return .keyboard }
       if scroll != old.scroll { return .scroll }
       return nil
     }
@@ -109,12 +157,14 @@ struct WeChatTarget: DictationTarget {
     guard pid > 0, let front = NSWorkspace.shared.frontmostApplication,
       front.processIdentifier == pid, front.bundleIdentifier == bundle, !IsSecureEventInputEnabled()
     else { return nil }
+    guard let keyGuard = WeChatKeyGuard(pid: pid) else { return nil }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.18)
     guard let window = ui(app, kAXFocusedWindowAttribute), isMainWindow(window),
       let edit = EditCommands.find(in: app)
     else { return nil }
-    let candidate = Self(pid: pid, app: app, window: window, activity: activity, edit: edit)
+    let candidate = Self(
+      pid: pid, app: app, window: window, activity: activity, edit: edit, keyGuard: keyGuard)
     return candidate.unchanged() ? candidate : nil
   }
 
@@ -133,6 +183,7 @@ struct WeChatTarget: DictationTarget {
   private func inputInterruption() -> Interruption? {
     if IsSecureEventInputEnabled() { return .secure }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return .window }
+    if keyGuard.interrupted { return .keyboard }
     if NSEvent.pressedMouseButtons != 0 { return .mouse }
     if !CGEventSource.flagsState(.combinedSessionState).intersection([
       .maskCommand, .maskAlternate, .maskControl, .maskShift,
@@ -166,7 +217,8 @@ struct WeChatTarget: DictationTarget {
 
   func insert(_ text: String) -> Bool {
     guard unchanged() else { return false }
-    return typeUnicode(text, pid: pid, stillFocused: focused) && focused()
+    return typeUnicode(text, pid: pid, tag: keyGuard.beginInsertion(), stillFocused: focused)
+      && focused()
   }
 
   /// Only used when the user has explicitly enabled Return for opaque WeChat windows.
