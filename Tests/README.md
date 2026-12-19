@@ -6,8 +6,19 @@
 swiftc -swift-version 5 -typecheck Keys.swift Input.swift Tests/main.swift
 swiftc -swift-version 5 -typecheck Keys.swift Tests/KeyCase/main.swift
 swiftc -swift-version 5 -typecheck Keys.swift Input.swift Tests/Browser/main.swift
+swiftc -swift-version 5 -typecheck Input.swift Tests/Lark/main.swift
 swiftc -swift-version 5 -typecheck Keys.swift Input.swift WeChat.swift Tests/WeChat/main.swift
 swiftc -swift-version 5 -typecheck Tests/Try/main.swift
+```
+
+## 飞书输入校验
+
+以下测试用模拟的光标位置、文本范围和发送按钮状态验证空聊天框的首次输入，不会打开飞书或发送消息。覆盖中文、长句、表情符号、隐藏字符、同长度错字、输入不完整、选区变化和范围查询失败。
+
+```sh
+mkdir -p .build
+swiftc -swift-version 5 Input.swift Tests/Lark/main.swift -o .build/test-lark
+.build/test-lark
 ```
 
 ## 纠错和语音测试

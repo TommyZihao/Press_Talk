@@ -24,7 +24,7 @@ func selectedRange(_ e: AXUIElement) -> CFRange? {
 func lengthOf(_ e: AXUIElement) -> Int? {
   (ax(e, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
 }
-// Range-limited read. Only the one-character blank marker or the span just inserted.
+// Read only the inserted span or a short, known editor marker.
 private func rangeMatches(_ e: AXUIElement, at location: Int, text: String) -> Bool? {
   guard location >= 0, !text.isEmpty else { return false }
   var range = CFRange(location: location, length: text.utf16.count)
@@ -49,6 +49,49 @@ func withoutNewlines(_ s: String) -> String {
     .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+enum LarkChat {
+  static func container(of field: AXUIElement) -> AXUIElement? {
+    guard (ax(field, kAXRoleAttribute) as? String) == "AXTextArea",
+      (ax(field, "AXDOMClassList") as? [String])?.contains("editor-kit-container") == true,
+      let parent = ui(field, kAXParentAttribute), let group = ui(parent, kAXParentAttribute),
+      (ax(group, "AXDOMClassList") as? [String])?.contains("lark__editor--chat") == true
+    else { return nil }
+    return group
+  }
+
+  // The send button reports AXEnabled even when the editor marks it disabled.
+  static func sendDisabled(in group: AXUIElement) -> Bool? {
+    guard let children = ax(group, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
+    var disabled: Bool?
+    for child in children {
+      guard let classes = ax(child, "AXDOMClassList") as? [String],
+        classes.contains("send-button-container")
+      else { continue }
+      guard disabled == nil, (ax(child, kAXRoleAttribute) as? String) == "AXButton" else {
+        return nil
+      }
+      disabled = classes.contains("send-button-container--disable")
+      if disabled == false && (ax(child, kAXEnabledAttribute) as? Bool) != true { return nil }
+    }
+    return disabled
+  }
+
+  static func confirmsFirstInput(
+    _ text: String, caret: CFRange, count: Int?, sendDisabled: Bool?,
+    matches: (Int, String) -> Bool?
+  ) -> Bool {
+    // On the first edit Lark replaces its placeholder, so the caret can move backwards.
+    let n = text.utf16.count
+    guard n > 0, caret.length == 0, caret.location == n, sendDisabled == false,
+      let count, matches(0, text) == true
+    else { return false }
+    if count == n { return true }
+    // Lark also reports five extra units, of which only three zero-width spaces are
+    // addressable via AXStringForRange. Reject any other suffix or unavailable range.
+    return count == n + 5 && matches(n, "\u{200B}\u{200B}\u{200B}") == true
+  }
+}
+
 struct Target {
   let pid: pid_t
   let app: AXUIElement
@@ -58,6 +101,7 @@ struct Target {
   let length: Int?
   let startsWithBlankMarker: Bool
   let bundleID: String
+  let emptyLarkChat: AXUIElement?
   static func capture(pid: pid_t) -> Target? {
     guard pid > 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
       !IsSecureEventInputEnabled()
@@ -76,10 +120,16 @@ struct Target {
     let count = lengthOf(e)
     let marker =
       count == 1 && r.length == 0 && r.location == 0 && rangeMatches(e, at: 0, text: "\n") == true
+    let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+    var emptyLarkChat: AXUIElement?
+    if bundleID == "com.electron.lark", r.length == 0, let group = LarkChat.container(of: e),
+      LarkChat.sendDisabled(in: group) == true
+    {
+      emptyLarkChat = group
+    }
     return Target(
       pid: pid, app: app, window: w, element: e, start: r, length: count,
-      startsWithBlankMarker: marker,
-      bundleID: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "")
+      startsWithBlankMarker: marker, bundleID: bundleID, emptyLarkChat: emptyLarkChat)
   }
   func focused() -> Bool {
     guard !IsSecureEventInputEnabled(),
@@ -88,10 +138,16 @@ struct Target {
       let e = ui(app, kAXFocusedUIElementAttribute), CFEqual(e, element),
       (ax(e, kAXSubroleAttribute) as? String) != "AXSecureTextField"
     else { return false }
+    if let emptyLarkChat {
+      guard let group = LarkChat.container(of: e), CFEqual(group, emptyLarkChat) else {
+        return false
+      }
+    }
     return true
   }
   func unchanged() -> Bool {
     guard focused(), let r = selectedRange(element) else { return false }
+    if let emptyLarkChat, LarkChat.sendDisabled(in: emptyLarkChat) != true { return false }
     return r.location == start.location && r.length == start.length && lengthOf(element) == length
   }
   // Write at the selection without using the clipboard.
@@ -122,6 +178,15 @@ struct Target {
     guard n > 0, focused(), let r = selectedRange(element) else { return nil }
     if r.length > 0 && !isAddressField { return nil }
     let after = lengthOf(element)
+    if let emptyLarkChat {
+      guard
+        LarkChat.confirmsFirstInput(
+          text, caret: r, count: after, sendDisabled: LarkChat.sendDisabled(in: emptyLarkChat),
+          matches: { rangeMatches(element, at: $0, text: $1) }
+        ), focused()
+      else { return nil }
+      return Confirmation(caret: r.location, selected: r.length, length: after, exactText: true)
+    }
     let exactCaret = r.location == start.location + n
     let expectedSize = length.map { $0 - start.length + n + r.length }
     let emptyMarkerRemoved = startsWithBlankMarker && after == n && r.length == 0
