@@ -58,6 +58,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var status = NSMenuItem()
   private var pauseItem = NSMenuItem()
   private var autoItem = NSMenuItem()
+  private var weChatItem = NSMenuItem()
+  private var weChatReturn = UserDefaults.standard.bool(forKey: "weChatWindowReturn")
   private var speedItem = NSMenuItem()
   private var fast = !UserDefaults.standard.bool(forKey: "standardRecognition")
   private var editingRules = false
@@ -66,7 +68,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var ready = false
   private var session = 0
   private var phase = Phase.idle
-  private var current: Target?
+  private var current: (any DictationTarget)?
   private var pid: pid_t = 0
   private var startTime = 0.0
   private var autoconfirm = !UserDefaults.standard.bool(forKey: "insertOnly")
@@ -88,6 +90,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     _ = add("松开结束 · Esc 取消")
     menu.addItem(.separator())
     autoItem = add("识别成功后按回车", #selector(toggleAuto))
+    weChatItem = add("微信兼容模式也按回车", #selector(toggleWeChatReturn))
+    weChatItem.toolTip = "仅当微信未提供输入框信息时使用。无法核实收件人、光标或文字，可能误发。"
     speedItem = add("极速识别", #selector(toggleSpeed))
     speedItem.toolTip = "更快返回结果，个别字词和标点可能不准。取消勾选可恢复标准识别。"
     _ = add("编辑纠错词表…", #selector(editCorrections))
@@ -148,6 +152,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     status.title = label
     item.button?.toolTip = label
     autoItem.state = autoconfirm ? .on : .off
+    weChatItem.state = weChatReturn ? .on : .off
     speedItem.state = fast ? .on : .off
     pauseItem.title = paused ? "恢复快捷键" : "暂停快捷键"
     authItem.isHidden = mic && ax
@@ -188,6 +193,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     autoconfirm.toggle()
     UserDefaults.standard.set(!autoconfirm, forKey: "insertOnly")
     refresh()
+  }
+  @objc func toggleWeChatReturn() {
+    if phase != .idle { abort("已取消，未发送") }
+    if !weChatReturn {
+      let alert = NSAlert()
+      alert.messageText = "在微信兼容模式下自动按回车？"
+      alert.informativeText = "微信没有提供输入框信息。程序只能检查窗口和操作状态，无法核对收件人、文字或已有草稿，可能误发。请先点进正确的聊天输入框。"
+      alert.addButton(withTitle: "取消")
+      alert.addButton(withTitle: "允许自动回车")
+      NSApp.activate(ignoringOtherApps: true)
+      guard alert.runModal() == .alertSecondButtonReturn else { return }
+    }
+    weChatReturn.toggle()
+    UserDefaults.standard.set(weChatReturn, forKey: "weChatWindowReturn")
+    refresh()
+  }
+  private func shouldReturn(_ destination: any DictationTarget) -> Bool {
+    autoconfirm && (!(destination is WeChatTarget) || weChatReturn)
   }
   @objc func toggleSpeed() {
     if phase != .idle { abort("已取消，未发送") }
@@ -237,13 +260,14 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     pid = app.processIdentifier
     startTime = ProcessInfo.processInfo.systemUptime
     phase = .waiting
-    current = Target.capture(pid: pid)
+    current = captureInput(pid: pid)
     let delay = max(0.0, Keys.holdDelay - (ProcessInfo.processInfo.systemUptime - startTime))
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
       guard let self, self.session == id, self.phase == .waiting else { return }
       guard let dest = self.current, dest.unchanged() else {
         self.phase = .blocked
-        self.hud.show("请先点入可编辑的普通文本框", duration: 2)
+        let inWeChat = app.bundleIdentifier == WeChatTarget.bundle
+        self.hud.show(inWeChat ? "请点入微信主窗口的聊天输入框" : "请先点入可编辑的普通文本框", duration: 2)
         return
       }
       do {
@@ -251,7 +275,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.phase = .listening
         self.keys.armCancel(true)
         self.refresh()
-        self.hud.show(self.autoconfirm ? "正在听  ·  松开发送  ·  Esc 取消" : "正在听  ·  松开填入  ·  Esc 取消")
+        let prefix = dest is WeChatTarget ? "微信 · 正在听" : "正在听"
+        self.hud.show(
+          prefix + (self.shouldReturn(dest) ? "  ·  松开发送  ·  Esc 取消" : "  ·  松开填入  ·  Esc 取消"))
         self.track(id)
       } catch { self.abort(error.localizedDescription) }
     }
@@ -297,25 +323,25 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
           abort("未识别到语音，未发送")
           return
         }
-        // insert checks the original focus, selection and length just before writing.
+        // Each destination revalidates its available evidence just before writing.
         guard target.insert(text) else {
           abort("输入框已变或无法填入，未发送")
           return
         }
-        if !autoconfirm {
-          complete("已填入")
+        if !shouldReturn(target) {
+          complete(target is WeChatTarget ? "微信兼容输入 · 请核对文字" : "已填入")
           return
         }
         let check = try await target.waitForConfirmation(text) { id == self.session }
         guard id == session else { return }
         switch check {
         case .ready:
-          guard target.focused() else {
+          guard shouldReturn(target), target.focused() else {
             abort("焦点已变，未发送")
             return
           }
           Keys.key(kVK_Return, pid: target.pid)
-          complete("已按回车")
+          complete(target is WeChatTarget ? "微信 · 已按回车，无法确认送达" : "已按回车")
         case .moved: abort("焦点已变，未发送")
         case .modifiers: abort("仍按着修饰键，未按回车")
         case .unconfirmed: abort("无法确认输入结果，未按回车")

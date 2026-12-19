@@ -1,0 +1,57 @@
+import AppKit
+import Carbon.HIToolbox
+
+// This test sends only to its own window. It must never target a real chat.
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let mine = getpid()
+let previous = NSWorkspace.shared.frontmostApplication
+let window = NSWindow(
+  contentRect: NSRect(x: 0, y: 0, width: 500, height: 130),
+  styleMask: [.titled], backing: .buffered, defer: false)
+window.title = "微信兼容输入 · 仅本地测试"
+let field = NSTextField(frame: NSRect(x: 18, y: 58, width: 464, height: 28))
+window.contentView?.addSubview(field)
+final class Receiver: NSObject {
+  var count = 0
+  @objc func submit() { count += 1 }
+}
+let receiver = Receiver()
+field.target = receiver
+field.action = #selector(Receiver.submit)
+window.center()
+window.makeKeyAndOrderFront(nil)
+app.activate()
+window.makeFirstResponder(field)
+func finish(_ ok: Bool) -> Never {
+  window.orderOut(nil)
+  if NSWorkspace.shared.frontmostApplication?.processIdentifier == mine {
+    previous?.activate(options: [])
+  }
+  print("local Unicode and activity checks", ok)
+  exit(ok ? 0 : 1)
+}
+func active() -> Bool {
+  NSWorkspace.shared.frontmostApplication?.processIdentifier == mine && window.isKeyWindow
+    && field.currentEditor() != nil
+}
+Task { @MainActor in
+  try? await Task.sleep(for: .milliseconds(500))
+  guard active(), WeChatTarget.capture(pid: mine) == nil else { finish(false) }
+  let before = WeChatTarget.Activity.snapshot()
+  let phrase = "本机中文兼容测试，分段写入中文和 English。"
+  guard !typeUnicode(phrase, pid: mine, stillFocused: { false }) else { finish(false) }
+  guard
+    typeUnicode(
+      phrase, pid: mine, stillFocused: { active() && WeChatTarget.Activity.snapshot() == before })
+  else { finish(false) }
+  try? await Task.sleep(for: .milliseconds(90))
+  guard active(), field.stringValue == phrase, receiver.count == 0,
+    WeChatTarget.Activity.snapshot() == before
+  else { finish(false) }
+  Keys.key(kVK_Return, pid: mine)
+  try? await Task.sleep(for: .milliseconds(160))
+  finish(receiver.count == 1)
+}
+DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish(false) }
+app.run()

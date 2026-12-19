@@ -21,7 +21,7 @@ plutil -lint Info.plist
 cp Info.plist "$stage/Contents/"
 cp README.md LICENSE "$stage/Contents/Resources/"
 swiftc -swift-version 5 -O -whole-module-optimization -module-name HoldTalk \
-    Keys.swift Input.swift SpeechEngine.swift Corrections.swift main.swift \
+    Keys.swift Input.swift WeChat.swift SpeechEngine.swift Corrections.swift main.swift \
     -o "$stage/Contents/MacOS/HoldTalk"
 codesign --sign - --identifier local.tommy.HoldTalk "$stage"
 codesign --verify --strict "$stage"

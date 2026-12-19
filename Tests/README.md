@@ -6,6 +6,7 @@
 swiftc -swift-version 5 -typecheck Keys.swift Input.swift Tests/main.swift
 swiftc -swift-version 5 -typecheck Keys.swift Tests/KeyCase/main.swift
 swiftc -swift-version 5 -typecheck Keys.swift Input.swift Tests/Browser/main.swift
+swiftc -swift-version 5 -typecheck Keys.swift Input.swift WeChat.swift Tests/WeChat/main.swift
 swiftc -swift-version 5 -typecheck Tests/Try/main.swift
 ```
 
@@ -33,10 +34,12 @@ mkdir -p .build
 swiftc -swift-version 5 Keys.swift Input.swift Tests/main.swift -o .build/test-input
 swiftc -swift-version 5 Keys.swift Tests/KeyCase/main.swift -o .build/test-keys
 swiftc -swift-version 5 Keys.swift Input.swift Tests/Browser/main.swift -o .build/test-browser
+swiftc -swift-version 5 Keys.swift Input.swift WeChat.swift Tests/WeChat/main.swift -o .build/test-wechat-local
 swiftc -swift-version 5 Tests/Try/main.swift -o .build/test-voice
 ```
 
 - `.build/test-input` 在自己的窗口中检查文字插入、回车、切换焦点、拒绝密码框和输入斜杠。
+- `.build/test-wechat-local` 只在测试程序自己的窗口中检查中文分段输入、用户操作计数、焦点保护和单次回车。不会打开微信，也不会向任何会话发消息。
 - `.build/test-keys` 将 Carbon 事件定向交给测试进程，检查单键回填、短按组合键、长按松手和 Esc 取消。此项不注册全局热键，也不验证系统热键注册是否成功。
 - `.build/test-browser 0` 用独立的临时 Chrome 配置打开本地 HTML 文件，验证文字、输入事件和回车次数。将编号换为 `1`、`2`、`3` 可分别测试空白 div、空编辑器和带已有文字的中英文长句。需要在「应用程序」目录安装 Google Chrome。
 - `.build/test-voice` 需要先启动「按住说话」并开启「识别成功后按回车」。确认光标在测试输入框里，再同时按住 `.` 和 `/` 说「今天天气不错」并松手。窗口接收到非空文字和回车后显示绿色提示。请自行核对识别内容。提前关闭窗口或等待超时会返回失败。

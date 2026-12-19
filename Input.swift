@@ -106,25 +106,7 @@ struct Target {
       return AXUIElementSetAttributeValue(
         element, kAXSelectedTextAttribute as CFString, text as CFString) == .success
     }
-    var chunk = [UniChar]()
-    func sendChunk() -> Bool {
-      guard !chunk.isEmpty, focused() else { return false }
-      for down in [true, false] {
-        guard let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else {
-          return false
-        }
-        ev.flags = []
-        ev.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-        ev.postToPid(pid)
-      }
-      chunk.removeAll()
-      return true
-    }
-    for scalar in text.unicodeScalars {
-      if chunk.count >= 18 && !sendChunk() { return false }
-      chunk.append(contentsOf: scalar.utf16)
-    }
-    return chunk.isEmpty || sendChunk()
+    return typeUnicode(text, pid: pid, stillFocused: focused)
   }
   private struct Confirmation: Equatable {
     let caret: Int
@@ -218,4 +200,28 @@ extension Target {
     let ident = (ax(element, kAXIdentifierAttribute) as? String ?? "").lowercased()
     return desc.contains("地址") || desc.contains("address") || ident.contains("omnibox")
   }
+}
+
+// Direct each chunk to the captured process. Never put dictated text on the pasteboard.
+func typeUnicode(_ text: String, pid: pid_t, stillFocused: () -> Bool) -> Bool {
+  guard !text.isEmpty, pid > 0 else { return false }
+  var chunk = [UniChar]()
+  func sendChunk() -> Bool {
+    guard !chunk.isEmpty, stillFocused() else { return false }
+    for down in [true, false] {
+      guard let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else {
+        return false
+      }
+      ev.flags = []
+      ev.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+      ev.postToPid(pid)
+    }
+    chunk.removeAll()
+    return true
+  }
+  for scalar in text.unicodeScalars {
+    if chunk.count >= 18 && !sendChunk() { return false }
+    chunk.append(contentsOf: scalar.utf16)
+  }
+  return chunk.isEmpty || sendChunk()
 }
