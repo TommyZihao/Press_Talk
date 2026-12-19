@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>HoldTalk-local-test-4837</title><body style="padding:30px;font:20px system-ui"><h3>按住说话 · 本地输入测试</h3><div autofocus contenteditable="true" style="background:#eee;min-height:80px;padding:20px;" role="textbox" aria-multiline="true"></div><script>
+const d=document.querySelector("div");
+const test=location.hash.slice(1);
+const expect=[
+   ["测试语音输入。", "<p><br class=ProseMirror-trailingBreak></p>"],
+   ["你好，欢迎使用", "<div><br></div>"],
+   ["普通话测试", ""],
+   ["已有文字：中文和 English 🙂 混合，这段文字会被分成多个部分发送。","<p>已有文字：</p>"]
+];
+const [wanted,pre]=expect[Number(test)||0];
+let typed=false,returns=0;
+d.innerHTML=pre;
+d.oninput=()=>typed=true;
+d.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();returns++;document.title="HoldTalk-local-test-4837"+(typed?"-event":"-noevent")+(d.innerText.trim()===wanted&&returns===1?"-ok":"-failed")}};
+d.focus();
+if(d.firstElementChild) {
+ if(test==='3')getSelection().collapse(d.firstElementChild.firstChild,5);
+ else getSelection().collapse(d.firstElementChild,0);
+}
+</script></body></html>

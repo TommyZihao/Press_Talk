@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+*.app/
+*.dSYM/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+Tests/Composer/
+Tests/*Test
+Tests/Probe
+*.zip
+*.log

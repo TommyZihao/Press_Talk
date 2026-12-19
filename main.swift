@@ -1,0 +1,350 @@
+import AVFoundation
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+
+@MainActor final class HUD {
+  let panel = NSPanel(
+    contentRect: NSRect(x: 0, y: 0, width: 340, height: 52),
+    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+  let text = NSTextField(labelWithString: "")
+  var hideWork: DispatchWorkItem?
+  init() {
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.ignoresMouseEvents = true
+    panel.hidesOnDeactivate = false
+    panel.level = .floating
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+    let bg = NSVisualEffectView(frame: panel.contentView!.bounds)
+    bg.state = .active
+    bg.material = .hudWindow
+    bg.wantsLayer = true
+    bg.layer?.cornerRadius = 18
+    bg.layer?.masksToBounds = true
+    panel.contentView = bg
+    text.frame = NSRect(x: 10, y: 15, width: 320, height: 22)
+    text.alignment = .center
+    text.font = .systemFont(ofSize: 14, weight: .medium)
+    text.lineBreakMode = .byTruncatingTail
+    bg.addSubview(text)
+  }
+  func show(_ message: String, duration: Double = 0) {
+    hideWork?.cancel()
+    text.stringValue = message
+    if let frame = NSScreen.main?.visibleFrame {
+      panel.setFrameOrigin(NSPoint(x: frame.midX - 170, y: frame.minY + 55))
+    }
+    panel.orderFrontRegardless()
+    if duration > 0 {
+      let item = DispatchWorkItem { [weak self] in self?.hide() }
+      hideWork = item
+      DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: item)
+    }
+  }
+  func hide() {
+    hideWork?.cancel()
+    panel.orderOut(nil)
+  }
+}
+
+@MainActor
+final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
+  private let engine = SpeechEngine()
+  private let keys = Keys()
+  private let hud = HUD()
+  private var corrections = Corrections()
+  private var item: NSStatusItem!
+  private var status = NSMenuItem()
+  private var pauseItem = NSMenuItem()
+  private var autoItem = NSMenuItem()
+  private var speedItem = NSMenuItem()
+  private var fast = !UserDefaults.standard.bool(forKey: "standardRecognition")
+  private var editingRules = false
+  private var authItem = NSMenuItem()
+  private var paused = false
+  private var ready = false
+  private var session = 0
+  private var phase = Phase.idle
+  private var current: Target?
+  private var pid: pid_t = 0
+  private var startTime = 0.0
+  private var autoconfirm = !UserDefaults.standard.bool(forKey: "insertOnly")
+  private var modelError: String?
+  private enum Phase { case idle, waiting, listening, finishing, blocked }
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let menu = NSMenu()
+    menu.delegate = self
+    func add(_ title: String, _ selector: Selector? = nil) -> NSMenuItem {
+      let m = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+      if selector != nil { m.target = self }
+      menu.addItem(m)
+      return m
+    }
+    status = add("正在准备中文听写…")
+    _ = add("同时按住 . 和 / 说话")
+    _ = add("松开结束 · Esc 取消")
+    menu.addItem(.separator())
+    autoItem = add("识别成功后按回车", #selector(toggleAuto))
+    speedItem = add("极速识别", #selector(toggleSpeed))
+    speedItem.toolTip = "更快返回结果，个别字词和标点可能不准。取消勾选可恢复标准识别。"
+    _ = add("编辑纠错词表…", #selector(editCorrections))
+    pauseItem = add("暂停快捷键", #selector(togglePause))
+    authItem = add("检查权限", #selector(requestPermissions))
+    menu.addItem(.separator())
+    _ = add("退出按住说话", #selector(quit))
+    menu.addItem(.separator())
+    let author = add("作者：同济子豪兄", #selector(openAuthorProfile))
+    author.toolTip = "在默认浏览器中打开同济子豪兄的哔哩哔哩主页"
+    item.menu = menu
+    keys.down = { [weak self] in self?.press() }
+    keys.up = { [weak self] in self?.release() }
+    keys.escape = { [weak self] in self?.abort("已取消，未发送") }
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(changedApp), name: NSWorkspace.didActivateApplicationNotification,
+      object: nil)
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(sleepNow), name: NSWorkspace.willSleepNotification, object: nil)
+    refresh()
+    Task {
+      do {
+        try await engine.prepare()
+        ready = true
+      } catch { modelError = error.localizedDescription }
+      refresh()
+      if ready { requestPermissions() }
+    }
+    Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.refresh() }
+    }
+  }
+  func menuWillOpen(_ menu: NSMenu) { refresh() }
+  var hasMic: Bool { AVCaptureDevice.authorizationStatus(for: .audio) == .authorized }
+  var hasAX: Bool { AXIsProcessTrusted() }
+  func refresh() {
+    let mic = hasMic
+    let ax = hasAX
+    let allow = ready && !paused && !editingRules && mic && ax
+    if !allow && phase != .idle { abort("已停止，未发送") }
+    if keys.enabled != allow { keys.enabled = allow }
+    let label: String
+    if let error = modelError {
+      label = error
+    } else if !ready {
+      label = "正在准备普通话识别…"
+    } else if !mic {
+      label = "请允许使用麦克风"
+    } else if !ax {
+      label = "请允许设备控制和数据访问"
+    } else if paused || editingRules {
+      label = "已暂停"
+    } else if !keys.enabled {
+      label = "快捷键已被其他程序占用"
+    } else {
+      label = autoconfirm ? "按住说话 · 松手发送" : "按住说话 · 仅填入文字"
+    }
+    status.title = label
+    item.button?.toolTip = label
+    autoItem.state = autoconfirm ? .on : .off
+    speedItem.state = fast ? .on : .off
+    pauseItem.title = paused ? "恢复快捷键" : "暂停快捷键"
+    authItem.isHidden = mic && ax
+    authItem.title = !mic ? "允许麦克风…" : "打开设备控制权限…"
+    let symbol =
+      phase == .listening
+      ? "waveform.circle.fill" : (keys.enabled ? "mic.circle" : "mic.slash.circle")
+    item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+  }
+  @objc func requestPermissions() {
+    let mic = AVCaptureDevice.authorizationStatus(for: .audio)
+    if mic == .notDetermined {
+      NSApp.activate(ignoringOtherApps: true)
+      AVCaptureDevice.requestAccess(for: .audio) { allowed in
+        Task { @MainActor in
+          self.refresh()
+          if allowed { self.requestPermissions() }
+        }
+      }
+    } else if !hasMic {
+      NSWorkspace.shared.open(
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!)
+    } else if !hasAX {
+      let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+      _ = AXIsProcessTrustedWithOptions(opts)
+      NSWorkspace.shared.open(
+        URL(
+          string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+    refresh()
+  }
+  @objc func togglePause() {
+    paused.toggle()
+    refresh()
+  }
+  @objc func toggleAuto() {
+    if phase != .idle { abort("已取消，未发送") }
+    autoconfirm.toggle()
+    UserDefaults.standard.set(!autoconfirm, forKey: "insertOnly")
+    refresh()
+  }
+  @objc func toggleSpeed() {
+    if phase != .idle { abort("已取消，未发送") }
+    fast.toggle()
+    UserDefaults.standard.set(!fast, forKey: "standardRecognition")
+    refresh()
+  }
+  @objc func editCorrections() {
+    guard !editingRules else { return }
+    editingRules = true
+    refresh()
+    defer {
+      editingRules = false
+      refresh()
+    }
+    corrections.edit()
+  }
+  @objc func changedApp(_ n: Notification) {
+    guard phase != .idle else { return }
+    if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+      a.processIdentifier != pid
+    {
+      abort("已切换应用，未发送")
+    }
+  }
+  @objc func sleepNow() { if phase != .idle { abort("已取消") } }
+  @objc func quit() { NSApp.terminate(nil) }
+  @objc func openAuthorProfile() {
+    guard let url = URL(string: "https://space.bilibili.com/1900783"),
+      NSWorkspace.shared.open(url)
+    else {
+      hud.show("未能打开哔哩哔哩主页", duration: 2)
+      return
+    }
+  }
+  func applicationWillTerminate(_ n: Notification) {
+    keys.enabled = false
+    keys.armCancel(false)
+    engine.cancel()
+  }
+  private func press() {
+    guard keys.enabled, phase == .idle, let app = NSWorkspace.shared.frontmostApplication else {
+      return
+    }
+    session += 1
+    let id = session
+    pid = app.processIdentifier
+    startTime = ProcessInfo.processInfo.systemUptime
+    phase = .waiting
+    current = Target.capture(pid: pid)
+    let delay = max(0.0, Keys.holdDelay - (ProcessInfo.processInfo.systemUptime - startTime))
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      guard let self, self.session == id, self.phase == .waiting else { return }
+      guard let dest = self.current, dest.unchanged() else {
+        self.phase = .blocked
+        self.hud.show("请先点入可编辑的普通文本框", duration: 2)
+        return
+      }
+      do {
+        try self.engine.begin(fast: self.fast)
+        self.phase = .listening
+        self.keys.armCancel(true)
+        self.refresh()
+        self.hud.show(self.autoconfirm ? "正在听  ·  松开发送  ·  Esc 取消" : "正在听  ·  松开填入  ·  Esc 取消")
+        self.track(id)
+      } catch { self.abort(error.localizedDescription) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+      guard let self, self.session == id, self.phase != .idle else { return }
+      self.abort("已到时限，本次未发送")
+    }
+  }
+  private func track(_ id: Int) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+      guard let self, self.session == id, self.phase == .listening else { return }
+      guard self.current?.unchanged() == true else {
+        self.abort("光标已移动，未发送")
+        return
+      }
+      self.track(id)
+    }
+  }
+  private func release() {
+    if phase == .waiting {
+      clear()
+      keys.replayChord()
+      return
+    }
+    if phase == .blocked {
+      clear()
+      return
+    }
+    guard phase == .listening, let target = current else { return }
+    phase = .finishing
+    let id = session
+    hud.show("正在识别  ·  Esc 取消")
+    DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
+      if let self, self.session == id, self.phase == .finishing { self.abort("识别超时，未发送") }
+    }
+    Task {
+      do {
+        let raw = try await engine.finish()
+        guard id == session else { return }
+        var text = withoutNewlines(corrections.apply(raw))
+        if target.isAddressField && text.hasSuffix("。") { text.removeLast() }
+        guard text.rangeOfCharacter(from: .alphanumerics) != nil else {
+          abort("未识别到语音，未发送")
+          return
+        }
+        // insert checks the original focus, selection and length just before writing.
+        guard target.insert(text) else {
+          abort("输入框已变或无法填入，未发送")
+          return
+        }
+        if !autoconfirm {
+          complete("已填入")
+          return
+        }
+        let check = try await target.waitForConfirmation(text) { id == self.session }
+        guard id == session else { return }
+        switch check {
+        case .ready:
+          guard target.focused() else {
+            abort("焦点已变，未发送")
+            return
+          }
+          Keys.key(kVK_Return, pid: target.pid)
+          complete("已按回车")
+        case .moved: abort("焦点已变，未发送")
+        case .modifiers: abort("仍按着修饰键，未按回车")
+        case .unconfirmed: abort("无法确认输入结果，未按回车")
+        case .cancelled: return
+        }
+      } catch {
+        if id == session { abort(error.localizedDescription) }
+      }
+    }
+  }
+  private func clear() {
+    session += 1
+    phase = .idle
+    current = nil
+    keys.armCancel(false)
+    refresh()
+  }
+  private func complete(_ label: String) {
+    clear()
+    hud.show(label, duration: 0.8)
+  }
+  private func abort(_ label: String) {
+    engine.cancel()
+    clear()
+    hud.show(label, duration: 2)
+  }
+}
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+let controller = MainActor.assumeIsolated { Controller() }
+app.delegate = controller
+app.run()
