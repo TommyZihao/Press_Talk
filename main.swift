@@ -55,6 +55,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let hud = HUD()
   private var corrections = Corrections()
   private var item: NSStatusItem!
+  private let menuIcons = Dictionary(
+    uniqueKeysWithValues: MenuIcon.allCases.map { ($0, $0.makeImage()) })
   private var status = NSMenuItem()
   private var pauseItem = NSMenuItem()
   private var autoItem = NSMenuItem()
@@ -171,10 +173,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     pauseItem.title = paused ? "恢复快捷键" : "暂停快捷键"
     authItem.isHidden = mic && ax
     authItem.title = !mic ? "允许麦克风…" : "打开设备控制权限…"
-    let symbol =
-      phase == .listening
-      ? "waveform.circle.fill" : (keys.enabled ? "mic.circle" : "mic.slash.circle")
-    item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+    let icon: MenuIcon = phase == .listening ? .listening : (keys.enabled ? .ready : .inactive)
+    let image = menuIcons[icon]
+    image?.accessibilityDescription = phase == .listening ? "按住说话 · 正在听" : label
+    if item.button?.image !== image { item.button?.image = image }
   }
   @objc func requestPermissions() {
     let mic = AVCaptureDevice.authorizationStatus(for: .audio)

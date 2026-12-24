@@ -29,8 +29,8 @@ done
 iconutil -c icns -o "$stage/Contents/Resources/AppIcon.icns" "$icons"
 rm "$icons"/icon_*.png
 rmdir "$icons"
-swiftc -swift-version 5 -O -whole-module-optimization -module-name HoldTalk \
-    Keys.swift Input.swift CodexFocus.swift WeChat.swift Clipboard.swift SpeechEngine.swift Corrections.swift main.swift \
+swiftc -target arm64-apple-macosx27.0 -swift-version 5 -O -whole-module-optimization -module-name HoldTalk \
+    Keys.swift Input.swift CodexFocus.swift WeChat.swift Clipboard.swift SpeechEngine.swift Corrections.swift MenuIcon.swift main.swift \
     -o "$stage/Contents/MacOS/HoldTalk"
 codesign --sign - --identifier local.tommy.HoldTalk "$stage"
 codesign --verify --strict "$stage"
