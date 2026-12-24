@@ -182,7 +182,9 @@ struct WeChatTarget: DictationTarget {
 
   private func inputInterruption() -> Interruption? {
     if IsSecureEventInputEnabled() { return .secure }
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return .window }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      KeyboardFocus.read()?.pid == pid
+    else { return .window }
     if keyGuard.interrupted { return .keyboard }
     if NSEvent.pressedMouseButtons != 0 { return .mouse }
     if !CGEventSource.flagsState(.combinedSessionState).intersection([

@@ -11,15 +11,125 @@ func ui(_ e: AXUIElement, _ name: String) -> AXUIElement? {
   guard let x = ax(e, name), CFGetTypeID(x) == AXUIElementGetTypeID() else { return nil }
   return (x as! AXUIElement)
 }
-func selectedRange(_ e: AXUIElement) -> CFRange? {
-  guard let v = ax(e, kAXSelectedTextRangeAttribute), CFGetTypeID(v) == AXValueGetTypeID() else {
-    return nil
-  }
+private func textRange(_ v: CFTypeRef) -> CFRange? {
+  guard CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
   var r = CFRange()
-  guard AXValueGetValue(v as! AXValue, .cfRange, &r), r.location >= 0, r.length >= 0 else {
+  guard AXValueGetValue(v as! AXValue, .cfRange, &r), r.location >= 0, r.length >= 0,
+    r.location <= Int.max - r.length
+  else {
     return nil
   }
   return r
+}
+func selectedRange(_ e: AXUIElement) -> CFRange? {
+  let ranges = ax(e, "AXSelectedTextRanges") as? [AXValue]
+  if let ranges, ranges.count > 1 { return nil }
+  if let v = ax(e, kAXSelectedTextRangeAttribute) { return textRange(v) }
+  return ranges?.first.flatMap(textRange)
+}
+func processID(of element: AXUIElement) -> pid_t? {
+  var pid: pid_t = 0
+  guard AXUIElementGetPid(element, &pid) == .success, pid > 0 else { return nil }
+  return pid
+}
+
+/// A floating search panel can own the keyboard while the previous app stays frontmost.
+struct KeyboardFocus {
+  let pid: pid_t
+  let element: AXUIElement?
+
+  static func read(forPunctuation: Bool = false) -> Self? {
+    let system = AXUIElementCreateSystemWide()
+    AXUIElementSetMessagingTimeout(system, 0.12)
+    let field = ui(system, kAXFocusedUIElementAttribute)
+    let application = ui(system, kAXFocusedApplicationAttribute)
+    let owner = field.flatMap(processID)
+    let active = application.flatMap(processID)
+    // Some applications expose neither AX object. Only replay ordinary punctuation
+    // to the same foreground process. Never use this fallback to submit speech.
+    if forPunctuation, field == nil, application == nil,
+      let front = NSWorkspace.shared.frontmostApplication
+    {
+      return Self(pid: front.processIdentifier, element: nil)
+    }
+    guard let pid = owner ?? active, owner == nil || active == nil || owner == active else {
+      return nil
+    }
+    return Self(pid: pid, element: field)
+  }
+
+  static func activity() -> [UInt32] {
+    [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown].map {
+      CGEventSource.counterForEventType(.hidSystemState, eventType: $0)
+    }
+  }
+
+  static func ordinary(_ e: AXUIElement) -> Bool {
+    (ax(e, kAXRoleAttribute) as? String) != "AXSecureTextField"
+      && (ax(e, kAXSubroleAttribute) as? String) != "AXSecureTextField"
+      && (ax(e, "AXProtectedContent") as? Bool) != true
+  }
+
+  private static let textRoles = [
+    "AXTextArea", "AXTextField", "AXComboBox", "AXSearchField", "AXTextView",
+  ]
+
+  static func editable(_ e: AXUIElement) -> AXUIElement? {
+    guard ordinary(e) else { return nil }
+    let role = ax(e, kAXRoleAttribute) as? String ?? ""
+    if !textRoles.contains(role),
+      let parent = ui(e, "AXEditableAncestor") ?? ui(e, "AXHighestEditableAncestor"),
+      !CFEqual(e, parent), processID(of: parent) == processID(of: e), ordinary(parent)
+    {
+      return acceptsText(parent) ? parent : nil
+    }
+    return acceptsText(e) ? e : nil
+  }
+
+  private static func acceptsText(_ e: AXUIElement) -> Bool {
+    let role = ax(e, kAXRoleAttribute) as? String ?? ""
+    let editable = ax(e, "AXEditable") as? Bool
+    let legacy = ax(e, "AXIsEditable") as? Bool
+    guard (ax(e, kAXEnabledAttribute) as? Bool) != false,
+      (ax(e, "AXReadOnly") as? Bool) != true, editable != false, legacy != false
+    else { return false }
+    return textRoles.contains(role)
+      || editable == true || legacy == true
+  }
+
+  // Finder's inline rename field can be attached directly to the application.
+  static func container(_ field: AXUIElement, app: AXUIElement) -> AXUIElement {
+    ui(field, kAXWindowAttribute) ?? ui(field, kAXTopLevelUIElementAttribute)
+      ?? ui(app, kAXFocusedWindowAttribute) ?? app
+  }
+}
+
+/// Unknown controls may receive a clipboard result, never keyboard events.
+struct CopyDestination {
+  private let pid: pid_t
+  private let app: AXUIElement
+  private let window: AXUIElement
+  init?(pid: pid_t) {
+    guard !IsSecureEventInputEnabled(), let focus = KeyboardFocus.read(), focus.pid == pid
+    else { return nil }
+    self.pid = pid
+    app = AXUIElementCreateApplication(pid)
+    guard let w = Self.context(focus, app: app) else { return nil }
+    window = w
+  }
+  private static func context(_ focus: KeyboardFocus, app: AXUIElement) -> AXUIElement? {
+    if let field = focus.element ?? ui(app, kAXFocusedUIElementAttribute) {
+      guard KeyboardFocus.ordinary(field) else { return nil }
+      return KeyboardFocus.container(field, app: app)
+    }
+    return ui(app, kAXFocusedWindowAttribute)
+  }
+  var active: Bool {
+    guard !IsSecureEventInputEnabled(), let focus = KeyboardFocus.read(), focus.pid == pid,
+      let w = Self.context(focus, app: app)
+    else { return false }
+    return CFEqual(w, window)
+  }
 }
 func lengthOf(_ e: AXUIElement) -> Int? {
   (ax(e, kAXNumberOfCharactersAttribute) as? NSNumber)?.intValue
@@ -47,6 +157,16 @@ private func rangeMatches(_ e: AXUIElement, at location: Int, text: String) -> B
 func withoutNewlines(_ s: String) -> String {
   s.components(separatedBy: .controlCharacters.union(.newlines)).joined(separator: " ")
     .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func preparedText(_ s: String, forSearch: Bool) -> String {
+  let text = withoutNewlines(s)
+  guard forSearch else { return text }
+  var query = text[...]
+  while let last = query.last, last.isWhitespace || "。，！？、；".contains(last) {
+    query = query.dropLast()
+  }
+  return String(query)
 }
 
 enum LarkChat {
@@ -94,49 +214,82 @@ enum LarkChat {
 
 struct Target {
   let pid: pid_t
+  let frontPID: pid_t
   let app: AXUIElement
   let window: AXUIElement
+  let anchor: AXUIElement
   let element: AXUIElement
-  let start: CFRange
+  let start: CFRange?
   let length: Int?
   let startsWithBlankMarker: Bool
   let bundleID: String
+  let isSearchField: Bool
+  let isSpotlight: Bool
+  private let initialPreviewLength: Int?
   let emptyLarkChat: AXUIElement?
+  private static func previewLength(of field: AXUIElement) -> Int? {
+    guard let parent = ui(field, kAXParentAttribute),
+      let items = ax(parent, kAXChildrenAttribute) as? [AXUIElement],
+      let preview = items.first(where: { (ax($0, kAXRoleAttribute) as? String) == "AXTextArea" })
+    else { return nil }
+    return lengthOf(preview)
+  }
+
   static func capture(pid: pid_t) -> Target? {
-    guard pid > 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      !IsSecureEventInputEnabled()
+    guard pid > 0, !IsSecureEventInputEnabled(),
+      let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+      let keyboard = KeyboardFocus.read(), keyboard.pid == pid
     else { return nil }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.32)
-    guard let w = ui(app, kAXFocusedWindowAttribute), let e = ui(app, kAXFocusedUIElementAttribute)
+    guard let anchor = keyboard.element ?? ui(app, kAXFocusedUIElementAttribute),
+      processID(of: anchor) == pid, let e = KeyboardFocus.editable(anchor)
     else { return nil }
-    let role = ax(e, kAXRoleAttribute) as? String ?? ""
-    guard
-      ["AXTextArea", "AXTextField", "AXComboBox", "AXSearchField", "AXTextView"].contains(role),
-      (ax(e, kAXSubroleAttribute) as? String) != "AXSecureTextField",
-      (ax(e, kAXEnabledAttribute) as? Bool) != false,
-      (ax(e, "AXEditable") as? Bool) != false, let r = selectedRange(e)
-    else { return nil }
+    let w = KeyboardFocus.container(e, app: app)
+    let r = selectedRange(e)
+    if r == nil, let ranges = ax(e, "AXSelectedTextRanges") as? [AXValue], ranges.count > 1 {
+      return nil
+    }
     let count = lengthOf(e)
     let marker =
-      count == 1 && r.length == 0 && r.location == 0 && rangeMatches(e, at: 0, text: "\n") == true
+      count == 1 && r?.length == 0 && r?.location == 0 && rangeMatches(e, at: 0, text: "\n") == true
     let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+    let spotlight = bundleID == "com.apple.Spotlight" || bundleID == "com.apple.campo"
+    let search =
+      spotlight || (ax(e, kAXSubroleAttribute) as? String) == "AXSearchField"
+      || (ax(e, kAXRoleAttribute) as? String) == "AXSearchField"
+    // A missing subrole must not bypass the separate Spotlight Return preference.
+    if bundleID == "com.apple.campo",
+      ax(e, kAXIdentifierAttribute) as? String != "SpotlightSearchField"
+    {
+      return nil
+    }
+    if bundleID == "com.apple.Spotlight",
+      ax(e, kAXSubroleAttribute) as? String != "AXSearchField",
+      ax(e, kAXRoleAttribute) as? String != "AXSearchField"
+    {
+      return nil
+    }
     var emptyLarkChat: AXUIElement?
-    if bundleID == "com.electron.lark", r.length == 0, let group = LarkChat.container(of: e),
+    if bundleID == "com.electron.lark", r?.length == 0, let group = LarkChat.container(of: e),
       LarkChat.sendDisabled(in: group) == true
     {
       emptyLarkChat = group
     }
     return Target(
-      pid: pid, app: app, window: w, element: e, start: r, length: count,
-      startsWithBlankMarker: marker, bundleID: bundleID, emptyLarkChat: emptyLarkChat)
+      pid: pid, frontPID: front, app: app, window: w, anchor: anchor, element: e, start: r,
+      length: count,
+      startsWithBlankMarker: marker, bundleID: bundleID, isSearchField: search,
+      isSpotlight: spotlight, initialPreviewLength: spotlight ? previewLength(of: e) : nil,
+      emptyLarkChat: emptyLarkChat)
   }
   func focused() -> Bool {
     guard !IsSecureEventInputEnabled(),
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      let w = ui(app, kAXFocusedWindowAttribute), CFEqual(w, window),
-      let e = ui(app, kAXFocusedUIElementAttribute), CFEqual(e, element),
-      (ax(e, kAXSubroleAttribute) as? String) != "AXSecureTextField"
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
+      let keyboard = KeyboardFocus.read(), keyboard.pid == pid,
+      let f = keyboard.element ?? ui(app, kAXFocusedUIElementAttribute), CFEqual(f, anchor),
+      let e = KeyboardFocus.editable(f), CFEqual(e, element),
+      CFEqual(KeyboardFocus.container(e, app: app), window)
     else { return false }
     if let emptyLarkChat {
       guard let group = LarkChat.container(of: e), CFEqual(group, emptyLarkChat) else {
@@ -146,9 +299,14 @@ struct Target {
     return true
   }
   func unchanged() -> Bool {
-    guard focused(), let r = selectedRange(element) else { return false }
+    guard focused() else { return false }
     if let emptyLarkChat, LarkChat.sendDisabled(in: emptyLarkChat) != true { return false }
-    return r.location == start.location && r.length == start.length && lengthOf(element) == length
+    let r = selectedRange(element)
+    if r == nil, let ranges = ax(element, "AXSelectedTextRanges") as? [AXValue], ranges.count > 1 {
+      return false
+    }
+    return r?.location == start?.location && r?.length == start?.length
+      && lengthOf(element) == length
   }
   // Write at the selection without using the clipboard.
   func insert(_ text: String) -> Bool {
@@ -169,15 +327,44 @@ struct Target {
     let selected: Int
     let length: Int?
     let exactText: Bool
+    var resultLength: Int? = nil
   }
 
   func confirmed(_ text: String) -> Bool { confirmation(text) != nil }
 
   private func confirmation(_ text: String) -> Confirmation? {
     let n = text.utf16.count
-    guard n > 0, focused(), let r = selectedRange(element) else { return nil }
+    guard n > 0, focused() else { return nil }
+    guard let start else {
+      // Without a caret only an initially empty, exactly verified field may submit.
+      guard !isSpotlight, length == 0, lengthOf(element) == n,
+        rangeMatches(element, at: 0, text: text) == true, focused()
+      else { return nil }
+      return Confirmation(caret: n, selected: 0, length: n, exactText: true)
+    }
+    guard let r = selectedRange(element) else { return nil }
     if r.length > 0 && !isAddressField { return nil }
     let after = lengthOf(element)
+    if isSpotlight {
+      // The query can arrive before the results. Don't open the previous suggestion.
+      guard r.length == 0, r.location == start.location + n,
+        let length, after == length - start.length + n,
+        rangeMatches(element, at: start.location, text: text) == true
+      else { return nil }
+      var preview: Int?
+      if bundleID == "com.apple.campo" {
+        // Don't open an existing result when we cannot establish that it changed.
+        guard let count = Self.previewLength(of: element), count > 0,
+          count != initialPreviewLength
+        else { return nil }
+        preview = count
+      } else if length != 0 {
+        return nil
+      }
+      guard focused() else { return nil }
+      return Confirmation(
+        caret: r.location, selected: 0, length: after, exactText: true, resultLength: preview)
+    }
     if let emptyLarkChat {
       guard
         LarkChat.confirmsFirstInput(
@@ -217,21 +404,24 @@ struct Target {
 
   enum Check { case ready, moved, modifiers, unconfirmed, cancelled }
 
-  /// Never send on a single observation. Slow editors get a little over one second.
+  /// Never send on a single observation. Spotlight also needs time to populate its result.
   @MainActor
   func waitForConfirmation(_ text: String, current: () -> Bool) async throws -> Check {
     let clock = ContinuousClock()
-    let deadline = clock.now + .milliseconds(1200)
+    let started = clock.now
+    let deadline = started + .milliseconds(isSpotlight ? 2200 : 1200)
+    let activity = isSpotlight ? KeyboardFocus.activity() : nil
     var previous: Confirmation?
     var blocked = false
     let delays = [8, 16, 24, 35]
     var attempt = 0
     while clock.now < deadline {
       let delay =
-        previous.map { $0.exactText ? 16 : 55 }
+        previous.map { $0.exactText && !isSpotlight ? 16 : 55 }
         ?? (attempt < delays.count ? delays[attempt] : 55)
       try await Task.sleep(for: .milliseconds(delay))
       guard current() else { return .cancelled }
+      if let activity, activity != KeyboardFocus.activity() { return .moved }
       guard clock.now < deadline else { break }
       let observed = confirmation(text)
       if observed == nil && !focused() { return .moved }
@@ -240,7 +430,12 @@ struct Target {
         blocked = !CGEventSource.flagsState(.combinedSessionState).intersection([
           .maskCommand, .maskAlternate, .maskControl, .maskShift,
         ]).isEmpty
-        if !blocked && clock.now < deadline { return .ready }
+        if !blocked && clock.now < deadline
+          && (!isSpotlight || clock.now >= started + .milliseconds(120))
+        {
+          if let activity, activity != KeyboardFocus.activity() { return .moved }
+          return .ready
+        }
       }
       previous = observed
       attempt += 1

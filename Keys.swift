@@ -79,10 +79,13 @@ final class Keys {
     chord = false
     consumed = false
   }
-  private func front() -> pid_t { NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
+  var destinationPID: pid_t { dest }
+  private func punctuationPID() -> pid_t {
+    KeyboardFocus.read(forPunctuation: true)?.pid ?? 0
+  }
   private func flush() {
     token += 1
-    guard dest > 0, front() == dest else {
+    guard dest > 0, punctuationPID() == dest else {
       first.removeAll()
       return
     }
@@ -105,7 +108,7 @@ final class Keys {
       newPress?()
       if held.isEmpty {
         reset()
-        dest = front()
+        dest = punctuationPID()
         started = time
       }
       held.insert(id)
@@ -117,7 +120,9 @@ final class Keys {
           guard let self, self.token == stamp, !self.chord else { return }
           self.flush()
         }
-      } else if sent.isEmpty && first.count == 2 && time - started <= 0.125 && dest == front() {
+      } else if sent.isEmpty && first.count == 2 && time - started <= 0.125
+        && dest > 0 && dest == KeyboardFocus.read()?.pid
+      {
         token += 1
         chord = true
         down?()

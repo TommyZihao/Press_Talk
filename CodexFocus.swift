@@ -14,16 +14,10 @@ struct CodexFocus {
   private let firstRole: String?
   private let activity: [UInt32]
 
-  private static func inputCounts() -> [UInt32] {
-    [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown].map {
-      CGEventSource.counterForEventType(.hidSystemState, eventType: $0)
-    }
-  }
-
   init?(_ front: NSRunningApplication, expectedBundle: String = Self.bundle) {
     guard front.bundleIdentifier == expectedBundle, !IsSecureEventInputEnabled() else { return nil }
     bundleID = expectedBundle
-    activity = Self.inputCounts()
+    activity = KeyboardFocus.activity()
     pid = front.processIdentifier
     app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.12)
@@ -46,7 +40,8 @@ struct CodexFocus {
   // This permits only a clipboard result. A later focus change cannot enable Return.
   var safeToCopy: Bool {
     guard !IsSecureEventInputEnabled(),
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+      KeyboardFocus.read()?.pid == pid
     else { return false }
     if let window {
       guard let w = ui(app, kAXFocusedWindowAttribute), CFEqual(w, window) else { return false }
@@ -61,7 +56,7 @@ struct CodexFocus {
   func captureEditor() -> Target? {
     guard let window, let candidate = Target.capture(pid: pid),
       candidate.bundleID == bundleID, CFEqual(candidate.window, window),
-      Self.inputCounts() == activity, NSEvent.pressedMouseButtons == 0
+      KeyboardFocus.activity() == activity, NSEvent.pressedMouseButtons == 0
     else { return nil }
     if let first, CFEqual(first, candidate.element) { return candidate }
     guard
