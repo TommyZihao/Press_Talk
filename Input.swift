@@ -267,7 +267,7 @@ extension Target {
   }
 }
 
-// Direct each chunk to the captured process. Never put dictated text on the pasteboard.
+// Direct each chunk to the captured process. Insertion is independent of optional copying.
 func typeUnicode(_ text: String, pid: pid_t, tag: Int64 = 0, stillFocused: () -> Bool) -> Bool {
   guard !text.isEmpty, pid > 0 else { return false }
   var chunk = [UniChar]()

@@ -5,10 +5,21 @@
 ```sh
 swiftc -swift-version 5 -typecheck Keys.swift Input.swift Tests/main.swift
 swiftc -swift-version 5 -typecheck Keys.swift Tests/KeyCase/main.swift
-swiftc -swift-version 5 -typecheck Keys.swift Input.swift Tests/Browser/main.swift
+swiftc -swift-version 5 -typecheck Keys.swift Input.swift CodexFocus.swift Tests/Browser/main.swift
+swiftc -swift-version 5 -typecheck Clipboard.swift Corrections.swift Tests/Clipboard/main.swift
 swiftc -swift-version 5 -typecheck Input.swift Tests/Lark/main.swift
 swiftc -swift-version 5 -typecheck Keys.swift Input.swift WeChat.swift Tests/WeChat/main.swift
 swiftc -swift-version 5 -typecheck Tests/Try/main.swift
+```
+
+## 剪贴板
+
+在独立的临时剪贴板上测试中文、表情符号、纠错、连续复制、关闭开关和无效结果，不读写系统通用剪贴板。
+
+```sh
+mkdir -p .build
+swiftc -swift-version 5 Clipboard.swift Corrections.swift Tests/Clipboard/main.swift -o .build/test-clipboard
+.build/test-clipboard
 ```
 
 ## 飞书输入校验
@@ -44,7 +55,7 @@ swiftc -swift-version 5 -parse-as-library -O SpeechEngine.swift Tests/Speech/mai
 mkdir -p .build
 swiftc -swift-version 5 Keys.swift Input.swift Tests/main.swift -o .build/test-input
 swiftc -swift-version 5 Keys.swift Tests/KeyCase/main.swift -o .build/test-keys
-swiftc -swift-version 5 Keys.swift Input.swift Tests/Browser/main.swift -o .build/test-browser
+swiftc -swift-version 5 Keys.swift Input.swift CodexFocus.swift Tests/Browser/main.swift -o .build/test-browser
 swiftc -swift-version 5 Keys.swift Input.swift WeChat.swift Tests/WeChat/main.swift -o .build/test-wechat-local
 swiftc -swift-version 5 Tests/Try/main.swift -o .build/test-voice
 ```
@@ -53,4 +64,5 @@ swiftc -swift-version 5 Tests/Try/main.swift -o .build/test-voice
 - `.build/test-wechat-local` 只在测试程序自己的窗口中检查组合键连发、其他按键中断、模拟输入标记、中文分段输入、鼠标活动、焦点保护和单次回车。不会打开微信，也不会向任何会话发消息。
 - `.build/test-keys` 将 Carbon 事件定向交给测试进程，检查单键回填、短按组合键、长按松手和 Esc 取消。此项不注册全局热键，也不验证系统热键注册是否成功。
 - `.build/test-browser 0` 用独立的临时 Chrome 配置打开本地 HTML 文件，验证文字、输入事件和回车次数。将编号换为 `1`、`2`、`3` 可分别测试空白 div、空编辑器和带已有文字的中英文长句。需要在「应用程序」目录安装 Google Chrome。
+- `.build/test-browser 4` 通过本地页面模拟 Codex 的延迟焦点。启动时不强制开启浏览器辅助功能，先验证聚焦外层容器时不能输入，再验证编辑器就绪后可以识别，最后确认焦点移到另一个输入框时不会继续发送。此测试不会打开真实 Codex 对话。
 - `.build/test-voice` 需要先启动「按住说话」并开启「识别成功后按回车」。确认光标在测试输入框里，再同时按住 `.` 和 `/` 说「今天天气不错」并松手。窗口接收到非空文字和回车后显示绿色提示。请自行核对识别内容。提前关闭窗口或等待超时会返回失败。

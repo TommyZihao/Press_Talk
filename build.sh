@@ -20,8 +20,17 @@ mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources"
 plutil -lint Info.plist
 cp Info.plist "$stage/Contents/"
 cp README.md LICENSE "$stage/Contents/Resources/"
+icons="${stage:h}/AppIcon.iconset"
+mkdir "$icons"
+for n in 16 32 128 256 512; do
+    sips -z "$n" "$n" Assets/AppIcon.png --out "$icons/icon_${n}x${n}.png" >/dev/null
+    sips -z "$((2*n))" "$((2*n))" Assets/AppIcon.png --out "$icons/icon_${n}x${n}@2x.png" >/dev/null
+done
+iconutil -c icns -o "$stage/Contents/Resources/AppIcon.icns" "$icons"
+rm "$icons"/icon_*.png
+rmdir "$icons"
 swiftc -swift-version 5 -O -whole-module-optimization -module-name HoldTalk \
-    Keys.swift Input.swift WeChat.swift SpeechEngine.swift Corrections.swift main.swift \
+    Keys.swift Input.swift CodexFocus.swift WeChat.swift Clipboard.swift SpeechEngine.swift Corrections.swift main.swift \
     -o "$stage/Contents/MacOS/HoldTalk"
 codesign --sign - --identifier local.tommy.HoldTalk "$stage"
 codesign --verify --strict "$stage"

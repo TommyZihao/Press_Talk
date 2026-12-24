@@ -8,6 +8,8 @@
 	<string>按住说话</string>
 	<key>CFBundleExecutable</key>
 	<string>HoldTalk</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.tommy.HoldTalk</string>
 	<key>CFBundleName</key>
@@ -15,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.4</string>
+	<string>1.3.1</string>
 	<key>CFBundleVersion</key>
-	<string>7</string>
+	<string>9</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>作者：同济子豪兄 20261219</string>
 	<key>LSMinimumSystemVersion</key>

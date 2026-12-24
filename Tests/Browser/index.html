@@ -5,7 +5,8 @@ const expect=[
    ["测试语音输入。", "<p><br class=ProseMirror-trailingBreak></p>"],
    ["你好，欢迎使用", "<div><br></div>"],
    ["普通话测试", ""],
-   ["已有文字：中文和 English 🙂 混合，这段文字会被分成多个部分发送。","<p>已有文字：</p>"]
+   ["已有文字：中文和 English 🙂 混合，这段文字会被分成多个部分发送。","<p>已有文字：</p>"],
+   ["延迟就绪的输入框",""]
 ];
 const [wanted,pre]=expect[Number(test)||0];
 let typed=false,returns=0;
@@ -16,5 +17,23 @@ d.focus();
 if(d.firstElementChild) {
  if(test==='3')getSelection().collapse(d.firstElementChild.firstChild,5);
  else getSelection().collapse(d.firstElementChild,0);
+}
+if(test==='4'){
+ const wrapper=document.createElement("div");
+ wrapper.className="ComposerLayoutBody-local";
+ wrapper.setAttribute("role","group");
+ wrapper.tabIndex=0;
+ d.before(wrapper);
+ wrapper.append(d);
+ wrapper.focus();
+ setTimeout(()=>{
+   d.className="ProseMirror ProseMirror-focused";
+   d.focus();
+ },3000);
+ const other=document.createElement("input");
+ document.body.append(other);
+ d.addEventListener("keydown",e=>{
+   if(e.key==="Enter")setTimeout(()=>other.focus(),30);
+ });
 }
 </script></body></html>

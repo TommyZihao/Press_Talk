@@ -58,6 +58,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var status = NSMenuItem()
   private var pauseItem = NSMenuItem()
   private var autoItem = NSMenuItem()
+  private var copyItem = NSMenuItem()
+  private var copyEnabled = UserDefaults.standard.bool(forKey: "copyRecognizedText")
+  private var copied: Bool?
+  private var codexFocus: CodexFocus?
   private var weChatItem = NSMenuItem()
   private var weChatReturn = UserDefaults.standard.bool(forKey: "weChatWindowReturn")
   private var speedItem = NSMenuItem()
@@ -90,6 +94,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     _ = add("松开结束 · Esc 取消")
     menu.addItem(.separator())
     autoItem = add("识别成功后按回车", #selector(toggleAuto))
+    copyItem = add("识别成功后复制到剪贴板", #selector(toggleCopy))
+    copyItem.toolTip = "用纠错后的文字覆盖本机剪贴板。Codex 输入框无法确认时只复制，不按回车。"
     weChatItem = add("微信兼容模式也按回车", #selector(toggleWeChatReturn))
     weChatItem.toolTip = "仅当微信未提供输入框信息时使用。无法核实收件人、光标或文字，可能误发。"
     speedItem = add("极速识别", #selector(toggleSpeed))
@@ -136,7 +142,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let ax = hasAX
     let allow = ready && !paused && !editingRules && mic && ax
     if !allow && phase != .idle { abort("已停止，未发送") }
-    if keys.enabled != allow { keys.enabled = allow }
+    if keys.enabled != allow {
+      keys.enabled = allow
+      if keys.enabled, let a = NSWorkspace.shared.frontmostApplication { prepareCodex(a) }
+    }
     let label: String
     if let error = modelError {
       label = error
@@ -156,6 +165,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     status.title = label
     item.button?.toolTip = label
     autoItem.state = autoconfirm ? .on : .off
+    copyItem.state = copyEnabled ? .on : .off
     weChatItem.state = weChatReturn ? .on : .off
     speedItem.state = fast ? .on : .off
     pauseItem.title = paused ? "恢复快捷键" : "暂停快捷键"
@@ -198,6 +208,12 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     UserDefaults.standard.set(!autoconfirm, forKey: "insertOnly")
     refresh()
   }
+  @objc func toggleCopy() {
+    if phase != .idle { abort("已取消，未发送") }
+    copyEnabled.toggle()
+    UserDefaults.standard.set(copyEnabled, forKey: "copyRecognizedText")
+    refresh()
+  }
   @objc func toggleWeChatReturn() {
     if phase != .idle { abort("已取消，未发送") }
     if !weChatReturn {
@@ -233,11 +249,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     corrections.edit()
   }
   @objc func changedApp(_ n: Notification) {
-    guard phase != .idle else { return }
-    if let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-      a.processIdentifier != pid
-    {
-      abort("已切换应用，未发送")
+    guard let a = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+      return
+    }
+    if phase != .idle && a.processIdentifier != pid { abort("已切换应用，未发送") }
+    prepareCodex(a)
+  }
+  private func prepareCodex(_ a: NSRunningApplication) {
+    if a.bundleIdentifier == CodexFocus.bundle && keys.enabled {
+      // Request the accessibility tree as Codex comes forward, without changing focus.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+        guard let self, self.phase == .idle, self.keys.enabled,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == a.processIdentifier
+        else { return }
+        _ = CodexFocus(a)
+      }
     }
   }
   @objc func sleepNow() { if phase != .idle { abort("已取消") } }
@@ -265,32 +291,55 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     pid = app.processIdentifier
     startTime = ProcessInfo.processInfo.systemUptime
     phase = .waiting
-    current = captureInput(pid: pid)
+    codexFocus = CodexFocus(app)
+    if app.bundleIdentifier == CodexFocus.bundle {
+      current = codexFocus?.captureEditor()
+    } else {
+      current = captureInput(pid: pid)
+    }
     let delay = max(0.0, Keys.holdDelay - (ProcessInfo.processInfo.systemUptime - startTime))
     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-      guard let self, self.session == id, self.phase == .waiting else { return }
-      guard let dest = self.current, dest.unchanged() else {
-        (self.current as? WeChatTarget)?.stopCheckingKeys()
-        self.phase = .blocked
-        let inWeChat = app.bundleIdentifier == WeChatTarget.bundle
-        self.hud.show(inWeChat ? "请点入微信主窗口的聊天输入框" : "请先点入可编辑的普通文本框", duration: 2)
-        return
-      }
-      do {
-        try self.engine.begin(fast: self.fast)
-        self.phase = .listening
-        self.keys.armCancel(true)
-        self.refresh()
-        let prefix = dest is WeChatTarget ? "微信 · 正在听" : "正在听"
-        self.hud.show(
-          prefix + (self.shouldReturn(dest) ? "  ·  松开发送  ·  Esc 取消" : "  ·  松开填入  ·  Esc 取消"))
-        self.track(id)
-      } catch { self.abort(error.localizedDescription) }
+      self?.beginIfReady(id, app: app, retry: true)
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
       guard let self, self.session == id, self.phase != .idle else { return }
       self.abort("已到时限，本次未发送")
     }
+  }
+  private var canCopyOnly: Bool { copyEnabled && codexFocus?.safeToCopy == true }
+
+  private func beginIfReady(_ id: Int, app: NSRunningApplication, retry: Bool) {
+    guard session == id, phase == .waiting else { return }
+    if current == nil { current = codexFocus?.captureEditor() }
+    if current?.unchanged() != true {
+      if retry, codexFocus != nil {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+          self?.beginIfReady(id, app: app, retry: false)
+        }
+        return
+      }
+      (current as? WeChatTarget)?.stopCheckingKeys()
+      current = nil
+      guard canCopyOnly else {
+        phase = .blocked
+        let inWeChat = app.bundleIdentifier == WeChatTarget.bundle
+        hud.show(inWeChat ? "请点入微信主窗口的聊天输入框" : "请先点入可编辑的普通文本框", duration: 2)
+        return
+      }
+    }
+    do {
+      try engine.begin(fast: fast)
+      phase = .listening
+      keys.armCancel(true)
+      refresh()
+      if let current {
+        let prefix = current is WeChatTarget ? "微信 · 正在听" : "正在听"
+        hud.show(prefix + (shouldReturn(current) ? "  ·  松开发送  ·  Esc 取消" : "  ·  松开填入  ·  Esc 取消"))
+      } else {
+        hud.show("正在听  ·  松开仅复制  ·  Esc 取消")
+      }
+      track(id)
+    } catch { abort(error.localizedDescription) }
   }
   private func track(_ id: Int) {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
@@ -301,23 +350,31 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
           return
         }
       } else if self.current?.unchanged() != true {
-        self.abort("光标已移动，未发送")
-        return
+        guard self.canCopyOnly else {
+          self.abort("光标已移动，未发送")
+          return
+        }
+        if self.current != nil {
+          self.current = nil
+          self.hud.show("输入框已变  ·  松开仅复制  ·  Esc 取消")
+        }
       }
       self.track(id)
     }
   }
   private func release() {
     if phase == .waiting {
+      let shortTap = ProcessInfo.processInfo.systemUptime - startTime < Keys.holdDelay
       clear()
-      keys.replayChord()
+      if shortTap { keys.replayChord() }
       return
     }
     if phase == .blocked {
       clear()
       return
     }
-    guard phase == .listening, let target = current else { return }
+    guard phase == .listening else { return }
+    let target = current
     phase = .finishing
     let id = session
     hud.show("正在识别  ·  Esc 取消")
@@ -329,9 +386,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let raw = try await engine.finish()
         guard id == session else { return }
         var text = withoutNewlines(corrections.apply(raw))
-        if target.isAddressField && text.hasSuffix("。") { text.removeLast() }
+        if target?.isAddressField == true && text.hasSuffix("。") { text.removeLast() }
         guard text.rangeOfCharacter(from: .alphanumerics) != nil else {
           abort("未识别到语音，未发送")
+          return
+        }
+        guard !IsSecureEventInputEnabled(),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+          target != nil || (copyEnabled && codexFocus != nil),
+          codexFocus?.safeToCopy != false
+        else {
+          abort("输入环境已切换，未发送")
+          return
+        }
+        copied = DictationClipboard.copy(text, enabled: copyEnabled)
+        guard let target else {
+          complete(copied == true ? "未发送，可按 ⌘V 粘贴" : "未填入 · 未发送")
           return
         }
         // Each destination revalidates its available evidence just before writing.
@@ -371,17 +441,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     phase = .idle
     (current as? WeChatTarget)?.stopCheckingKeys()
     current = nil
+    codexFocus = nil
+    copied = nil
     keys.armCancel(false)
     refresh()
   }
+  private func withCopyStatus(_ label: String) -> String {
+    guard let copied else { return label }
+    return (copied ? "已复制 · " : "复制失败 · ") + label
+  }
   private func complete(_ label: String) {
+    let message = withCopyStatus(label)
+    let longer = current == nil || copied == false
     clear()
-    hud.show(label, duration: 0.8)
+    hud.show(message, duration: longer ? 2 : 0.8)
   }
   private func abort(_ label: String) {
+    let message = withCopyStatus(label)
     engine.cancel()
     clear()
-    hud.show(label, duration: 2)
+    hud.show(message, duration: 2)
   }
 }
 let app = NSApplication.shared

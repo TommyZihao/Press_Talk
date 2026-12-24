@@ -5,11 +5,12 @@ let app = NSApplication.shared
 let phrases = [
   "测试语音输入。", "你好，欢迎使用", "普通话测试",
   "中文和 English 🙂 混合，这段文字会被分成多个部分发送。",
+  "延迟就绪的输入框",
 ]
 guard let test = Int(CommandLine.arguments.dropFirst().first ?? "0"),
   phrases.indices.contains(test)
 else {
-  print("请选择测试编号 0、1、2 或 3")
+  print("请选择测试编号 0 至 4")
   exit(2)
 }
 
@@ -32,9 +33,10 @@ func run() throws -> Bool {
   process.arguments = [
     "--user-data-dir=" + dir.path, "--no-first-run", "--no-default-browser-check",
     "--disable-background-networking", "--disable-sync", "--disable-component-update",
-    "--disable-extensions", "--force-renderer-accessibility",
+    "--disable-extensions",
     "--app=" + path.absoluteString + "#" + String(test),
   ]
+  if test != 4 { process.arguments?.append("--force-renderer-accessibility") }
   process.standardError = FileHandle.nullDevice
   try process.run()
   defer {
@@ -55,12 +57,38 @@ func run() throws -> Bool {
     return target
   }
 
+  var anchor: CodexFocus?
+  if test == 4 {
+    let root = AXUIElementCreateApplication(pid)
+    var cold: CodexFocus?
+    for _ in 0..<60 {
+      wait(0.05)
+      if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid,
+        let w = ui(root, kAXFocusedWindowAttribute),
+        (ax(w, kAXTitleAttribute) as? String)?.hasPrefix(expected) == true
+      {
+        if cold == nil { cold = CodexFocus(front, expectedBundle: "com.google.Chrome") }
+        guard let group = ui(root, kAXFocusedUIElementAttribute),
+          (ax(group, "AXDOMClassList") as? [String])?.contains("ComposerLayoutBody-local") == true
+        else { continue }
+        anchor = CodexFocus(front, expectedBundle: "com.google.Chrome")
+        break
+      }
+    }
+    guard let anchor, anchor.safeToCopy, anchor.captureEditor() == nil else {
+      print("未能验证编辑器就绪前的状态")
+      return false
+    }
+  }
   for _ in 0..<30 {
     wait(0.2)
     if testField() != nil { break }
   }
   let phrase = phrases[test]
-  guard let target = testField(), target.insert(phrase) else {
+  guard let target = testField(),
+    anchor.map({ $0.captureEditor()?.unchanged() == true }) ?? true,
+    target.insert(phrase)
+  else {
     print("本地测试页面未获得焦点或插入失败")
     return false
   }
@@ -86,6 +114,11 @@ func run() throws -> Bool {
   else { return false }
   Keys.key(kVK_Return, pid: pid)
   wait(0.32)
+  if let anchor {
+    guard anchor.safeToCopy, !target.focused(), testField() != nil,
+      anchor.captureEditor() == nil
+    else { return false }
+  }
   return (ax(target.window, kAXTitleAttribute) as? String)?.hasPrefix(expected + "-event-ok")
     == true
 }
