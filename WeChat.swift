@@ -71,7 +71,7 @@ final class WeChatKeyGuard {
 /// Some WeChat builds expose only the three standard window buttons. No caret,
 /// draft, or conversation is available. This path verifies the window only.
 struct WeChatTarget: DictationTarget {
-  static let bundle = "com.tencent.xinWeChat"
+  static let bundle = KeyboardFocus.weChatBundle
   let pid: pid_t
   let isAddressField = false
   private let app: AXUIElement
@@ -183,7 +183,7 @@ struct WeChatTarget: DictationTarget {
   private func inputInterruption() -> Interruption? {
     if IsSecureEventInputEnabled() { return .secure }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      KeyboardFocus.read()?.pid == pid
+      let focus = KeyboardFocus.read(.shortcut), focus.pid == pid, focus.element == nil
     else { return .window }
     if keyGuard.interrupted { return .keyboard }
     if NSEvent.pressedMouseButtons != 0 { return .mouse }

@@ -1,6 +1,27 @@
 import AppKit
 import Carbon.HIToolbox
 
+// The opaque WeChat window returns .noValue for both system-wide attributes.
+// Only the shortcut can proceed to WeChat's window checks. A timeout or the
+// presence of another focus owner must not be interpreted as missing focus.
+func fallback(
+  _ purpose: KeyboardFocus.Purpose, _ field: AXError = .noValue,
+  _ application: AXError = .noValue, bundle: String? = WeChatTarget.bundle, secure: Bool = false
+) -> Bool {
+  KeyboardFocus.canUseFrontmost(
+    purpose, bundle: bundle, field: field, application: application, secure: secure)
+}
+precondition(fallback(.shortcut))
+precondition(fallback(.punctuation))
+precondition(!fallback(.editor))
+precondition(!fallback(.shortcut, secure: true))
+precondition(!fallback(.shortcut, bundle: nil))
+precondition(!fallback(.shortcut, bundle: "com.apple.campo"))
+for status: AXError in [.success, .cannotComplete, .apiDisabled, .attributeUnsupported] {
+  precondition(!fallback(.shortcut, status))
+  precondition(!fallback(.shortcut, .noValue, status))
+}
+
 // An empty pasteboard must not block typing. Selection or unknown edit states must.
 precondition(WeChatTarget.canEdit(cut: false, copy: false, history: [true, true]))
 for (x, c, z): (Bool?, Bool?, [Bool?]) in [

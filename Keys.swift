@@ -81,7 +81,7 @@ final class Keys {
   }
   var destinationPID: pid_t { dest }
   private func punctuationPID() -> pid_t {
-    KeyboardFocus.read(forPunctuation: true)?.pid ?? 0
+    KeyboardFocus.read(.punctuation)?.pid ?? 0
   }
   private func flush() {
     token += 1
@@ -121,7 +121,7 @@ final class Keys {
           self.flush()
         }
       } else if sent.isEmpty && first.count == 2 && time - started <= 0.125
-        && dest > 0 && dest == KeyboardFocus.read()?.pid
+        && dest > 0 && dest == KeyboardFocus.read(.shortcut)?.pid
       {
         token += 1
         chord = true

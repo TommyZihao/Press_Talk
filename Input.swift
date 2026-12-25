@@ -38,17 +38,43 @@ struct KeyboardFocus {
   let pid: pid_t
   let element: AXUIElement?
 
-  static func read(forPunctuation: Bool = false) -> Self? {
+  static let weChatBundle = "com.tencent.xinWeChat"
+  enum Purpose { case editor, shortcut, punctuation }
+
+  // WeChat can explicitly report no value for BOTH system attributes. Route
+  // the chord to its window checks, without inventing an editable element.
+  static func canUseFrontmost(
+    _ purpose: Purpose, bundle: String?, field: AXError, application: AXError, secure: Bool
+  ) -> Bool {
+    switch purpose {
+    case .editor: return false
+    case .punctuation: return true
+    case .shortcut:
+      return !secure && bundle == weChatBundle && field == .noValue && application == .noValue
+    }
+  }
+
+  static func read(_ purpose: Purpose = .editor) -> Self? {
     let system = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(system, 0.12)
-    let field = ui(system, kAXFocusedUIElementAttribute)
-    let application = ui(system, kAXFocusedApplicationAttribute)
+    func lookup(_ name: String) -> (AXError, AXUIElement?) {
+      var value: CFTypeRef?
+      let status = AXUIElementCopyAttributeValue(system, name as CFString, &value)
+      guard status == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID()
+      else { return (status, nil) }
+      return (status, (value as! AXUIElement))
+    }
+    let (fieldStatus, field) = lookup(kAXFocusedUIElementAttribute)
+    let (appStatus, application) = lookup(kAXFocusedApplicationAttribute)
     let owner = field.flatMap(processID)
     let active = application.flatMap(processID)
-    // Some applications expose neither AX object. Only replay ordinary punctuation
-    // to the same foreground process. Never use this fallback to submit speech.
-    if forPunctuation, field == nil, application == nil,
-      let front = NSWorkspace.shared.frontmostApplication
+    // A failed lookup is not evidence that a foreground window owns the keyboard.
+    if purpose == .shortcut, field == nil, fieldStatus != .noValue { return nil }
+    if field == nil, application == nil,
+      let front = NSWorkspace.shared.frontmostApplication,
+      canUseFrontmost(
+        purpose, bundle: front.bundleIdentifier, field: fieldStatus, application: appStatus,
+        secure: IsSecureEventInputEnabled())
     {
       return Self(pid: front.processIdentifier, element: nil)
     }

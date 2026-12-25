@@ -334,7 +334,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private func beginIfReady(_ id: Int, app: NSRunningApplication, retry: Bool) {
     guard session == id, phase == .waiting else { return }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
-      KeyboardFocus.read()?.pid == pid
+      KeyboardFocus.read(.shortcut)?.pid == pid
     else {
       abort("输入焦点已变，未发送")
       return
@@ -432,7 +432,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard !IsSecureEventInputEnabled(),
           NSWorkspace.shared.frontmostApplication?.processIdentifier == frontPID,
-          KeyboardFocus.read()?.pid == pid, target != nil || canCopyOnly,
+          KeyboardFocus.read(target is WeChatTarget ? .shortcut : .editor)?.pid == pid,
+          target != nil || canCopyOnly,
           codexFocus?.safeToCopy != false
         else {
           abort("输入环境已切换，未发送")
